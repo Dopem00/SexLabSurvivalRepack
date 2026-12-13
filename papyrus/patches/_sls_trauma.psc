@@ -311,12 +311,46 @@ dropped again when they stop following; hand-assigned ones are never touched.}
 EndFunction
 
 Function SetupActor(Actor akActor)
-	If akActor.GetLeveledActorBase().GetSex() == 1 ; Female
+	Int Sex = akActor.GetLeveledActorBase().GetSex()
+	If Sex == 1 ; Female
 		StorageUtil.StringListCopy(akActor, "_SLS_TexListAvailable", TexListAvailableFemaleMaster)
 	Else
 		StorageUtil.StringListCopy(akActor, "_SLS_TexListAvailable", TexListAvailableMaleMaster)
 	EndIf
+	StorageUtil.SetIntValue(akActor, "_SLS_TexListSex", Sex)
 	RegisterForAnimationEvent(akActor, "getupstart")
+EndFunction
+
+; Integration patch: the texture names differ by sex ("Bruised Left Eye.dds" / "Bruised Left Eye (F).dds") while the
+; folder is chosen from the actor's sex when the overlay is applied. The player is male while RaceMenu is open at the
+; start of a new game, so a list set up then gave a woman male names: a path that does not exist, drawn as a solid blue
+; body overlay. The list is now rebuilt whenever it was set up for another sex (or before the sex was recorded), and
+; active traumas named for the other sex are taken off.
+Function EnsureSetup(Actor akActor)
+	Int Sex = akActor.GetLeveledActorBase().GetSex()
+	If StorageUtil.GetIntValue(akActor, "_SLS_TexListSex", -1) == Sex && StorageUtil.CountObjStringListPrefix(akActor, "_SLS_TexListAvailable") > 0
+		Return
+	EndIf
+	String[] Master = TexListAvailableMaleMaster
+	If Sex == 1
+		Master = TexListAvailableFemaleMaster
+	EndIf
+	Int i = StorageUtil.StringListCount(akActor, "_SLS_ActiveTraumas")
+	While i > 0
+		i -= 1
+		String Trauma = StorageUtil.StringListGet(akActor, "_SLS_ActiveTraumas", i)
+		If Master.Find(Trauma) == -1 && StringUtil.Find(Trauma, "Spanked ") == -1
+			BeginRemoveOverlay(akActor, Trauma) ; same path it was applied with, so the slot is found
+			StorageUtil.StringListRemoveAt(akActor, "_SLS_ActiveTraumas", i)
+			StorageUtil.FloatListRemoveAt(akActor, "_SLS_ActiveTraumasBeginTimes", i)
+		EndIf
+	EndWhile
+	SetupActor(akActor)
+	i = StorageUtil.StringListCount(akActor, "_SLS_ActiveTraumas")
+	While i > 0 ; still active: not available
+		i -= 1
+		StorageUtil.StringListRemove(akActor, "_SLS_TexListAvailable", StorageUtil.StringListGet(akActor, "_SLS_ActiveTraumas", i), AllInstances = true)
+	EndWhile
 EndFunction
 
 Function UnSetupActor(Actor akActor)
@@ -373,9 +407,7 @@ Function AddSpankTrauma(Actor akActor)
 		Return
 	EndIf
 	StorageUtil.FormListAdd(Self, "_SLS_ActorWipList", akActor, AllowDuplicate = false)
-	If StorageUtil.CountObjStringListPrefix(akActor, "_SLS_TexListAvailable") <= 0
-		SetupActor(akActor)
-	EndIf
+	EnsureSetup(akActor)
 	String Side = "Left"
 	If Utility.RandomInt(0, 1) == 1
 		Side = "Right"
@@ -415,10 +447,7 @@ EndFunction
 Function AddRandomTrauma(Actor akActor)
 	If StorageUtil.FormListFind(Self, "_SLS_ActorWipList", akActor) == -1
 		StorageUtil.FormListAdd(Self, "_SLS_ActorWipList", akActor, AllowDuplicate = false)
-		;If StorageUtil.StringListCount(akActor, "_SLS_TexListAvailable") <= 0
-		If StorageUtil.CountObjStringListPrefix(akActor, "_SLS_TexListAvailable") <= 0
-			SetupActor(akActor)
-		EndIf
+		EnsureSetup(akActor)
 
 		Int TraumaCountMax = PlayerTraumaCountMax
 		If akActor != PlayerRef

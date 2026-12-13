@@ -16,7 +16,7 @@ M = os.path.join(ROOT, 'mods')
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAGE = os.path.join(HERE, 'stage_flat')
 NAME = 'SexLab Survival Repack'
-VERSION = 'Beta 1.0'  # owner's choice 2026-11-12 (after 3.2 alpha, 2026-11-09; own numbering from 3.0)
+VERSION = 'Beta 1.0.1'  # Beta 1.0 = owner's choice 2026-11-12 (after 3.2 alpha); 1.0.1 = bugfix release 2026-12-13
 BLOCK_SEP = 'SexLab Survival_separator'
 EXCLUDE = {
     'Amputator NG - SL Survival Patch',            # needs Amputator.esm; ships with Amputator Framework Reborn
@@ -33,7 +33,10 @@ SEQ = {'SEQ\\' + f: os.path.join(M, r'AutoSEQ\Seq', f) for f in os.listdir(os.pa
 OVERRIDE = {'SLS Begging Conditions.esp': os.path.join(ROOT, r'work\SLS_begging\release\SLS Begging Conditions.esp'),
             # the repack's own BSA, as released in 3.0.1: the active copy in the mod folder is a Faster Archives
             # repack of the same 141 files (checked 2026-11-09) and stays out of the release
-            'SL Survival - Textures.bsa': os.path.join(M, 'SexLab Survival Repack', 'SL Survival - Textures.bsa.mohidden')}
+            'SL Survival - Textures.bsa': os.path.join(M, 'SexLab Survival Repack', 'SL Survival - Textures.bsa.mohidden'),
+            # SLS rewrites this list from the MCM in the live game: the release gets a frozen copy without the races of
+            # local-only plugins (the live file had gained Far From the Frontier and UBE_AllRace entries)
+            r'SKSE\Plugins\StorageUtilData\SL Survival\RaceLoadSizes.json': os.path.join(HERE, 'release', 'RaceLoadSizes.json')}
 
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 from pex_scrub import scrub  # noqa: E402
