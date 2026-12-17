@@ -1,4 +1,4 @@
-# SexLab Survival Framework 0.9.2
+# SexLab Survival Framework 0.9.6
 
 Native core of the SexLab Survival Repack. It moves the checks SLS runs in Papyrus on every walk, equip,
 item, menu and hit into an SKSE plugin, and calls the SLS script only when something actually happens.
@@ -24,6 +24,32 @@ SLS says so on game load.
   4. Draw a weapon in town without a weapon licence: the guard warning still comes.
 - **Remove:** it cannot be switched off on its own any more; it goes with the repack. The framework keeps nothing in
   the save.
+
+## Version 0.9.6 — the SKSE menu redesigned (SexLab Survival Repack Beta 1.1)
+
+- Every MCM header is a card with a frame, label on the left and control on the right; the cards are laid out in two
+  columns (one when the window is narrower than 760 px). On the Settings page the hot keys get a card of their own
+  across the top.
+- Hot keys (All In One, Status Menu, Open Mouth) are buttons with the key name instead of a raw DirectX code: click,
+  press a key (Esc cancels), "x" clears the key. Digits typed into the old number field no longer reach the game.
+  Keys used by SLS itself, by the game's controls (keyboard and mouse) or by SKSE Menu Framework are marked orange with
+  "(!)", and taking one asks first.
+- Key changes no longer ask for confirmation on every step; Clear Blocking Forms, Reset All Merchants and Clear Bikini
+  Lists ask before they run (`Menu.json`: 16 confirmations, as before).
+- Search over all pages; "Reset sliders to defaults" with confirmation (sliders only: SLS keeps no default for
+  switches and lists); changed lines are highlighted and the header counts the waiting changes. Changes are still
+  applied when the menu closes, through `sls_mcm.SLSFW_ApplyBatch`.
+- Together with this release `_SLS_AllInOneKey` registers both of its keys afresh on every change (All In One and
+  Status Menu on one key no longer silence each other).
+
+## Version 0.9.5 — headers, info lines, readable buttons
+
+- The 104 static `AddHeaderOption` headers of the SLS MCM are in `Menu.json` (`type: header`); the menu generator
+  did not recognise them before, so pages like Licences and Trauma had no section titles.
+- 30 info lines ("Hunger Points:", "Current Bikini Exp", "Survival Script Version:" ...) are `type: info` and show
+  "label value" from the page capture; 7 lines whose label was a script expression are left out.
+- Buttons whose label was a Papyrus expression have readable names.
+- An older DLL reads `header` / `info` entries as plain separators.
 
 ## Version 0.9.2 — the SKSE menu at MCM parity
 

@@ -3,7 +3,7 @@ set_xmakever("3.0.0")
 includes("lib/CommonLibSSE-NG")
 
 set_project("SLSurvivalFramework")
-set_version("0.9.4")
+set_version("0.9.6")
 set_license("MIT")
 set_languages("c++23")
 set_warnings("allextra")

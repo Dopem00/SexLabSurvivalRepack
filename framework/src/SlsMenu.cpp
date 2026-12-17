@@ -55,7 +55,8 @@ namespace SLSFW::SlsMenu
 			kSlider,
 			kMenu,
 			kKeyMap,
-			kButton
+			kButton,
+			kInfo  // 0.9.5: an MCM text that shows a value (hunger points, exp rank...): label + value from the capture
 		};
 
 		struct Option
@@ -951,64 +952,381 @@ namespace SLSFW::SlsMenu
 		}
 
 		// ---- drawing (render thread) ----
+		// 0.9.6 (2026-12-16): the page is laid out like the Chains of Dominion menu - every MCM section is a framed card
+		// (label on the left, control on the right), cards in two columns, the hot keys in a card of their own at the
+		// top of the page. Keys are bound by pressing them (no raw scan codes), a key two actions share is marked, a
+		// search box looks through every page, and "reset" puts a page's sliders back to their defaults.
 
-		void Help(const std::string& a_text)
+		std::string KeyName(int a_code)
 		{
-			if (!a_text.empty() && ImGuiMCP::IsItemHovered()) {
-				ImGuiMCP::SetTooltip("%s", a_text.c_str());
+			if (a_code <= 0) {
+				return "none";
+			}
+			if (a_code >= 0x02 && a_code <= 0x0B) {
+				return std::to_string((a_code - 1) % 10);  // 0x02 = 1 ... 0x0B = 0
+			}
+			if (a_code >= 0x3B && a_code <= 0x44) {
+				return std::format("F{}", a_code - 0x3A);
+			}
+			if (a_code >= 256) {  // SKSE mouse convention: 256 + button
+				switch (a_code - 256) {
+				case 0: return "Left Mouse";
+				case 1: return "Right Mouse";
+				case 2: return "Middle Mouse";
+				case 8: return "Wheel Up";
+				case 9: return "Wheel Down";
+				default: return std::format("Mouse {}", a_code - 256 + 1);
+				}
+			}
+			static const std::unordered_map<int, const char*> names{
+				{ 0x01, "Esc" }, { 0x0C, "-" }, { 0x0D, "=" }, { 0x0E, "Backspace" }, { 0x0F, "Tab" }, { 0x10, "Q" }, { 0x11, "W" }, { 0x12, "E" },
+				{ 0x13, "R" }, { 0x14, "T" }, { 0x15, "Y" }, { 0x16, "U" }, { 0x17, "I" }, { 0x18, "O" }, { 0x19, "P" }, { 0x1A, "[" }, { 0x1B, "]" },
+				{ 0x1C, "Enter" }, { 0x1D, "Left Ctrl" }, { 0x1E, "A" }, { 0x1F, "S" }, { 0x20, "D" }, { 0x21, "F" }, { 0x22, "G" }, { 0x23, "H" },
+				{ 0x24, "J" }, { 0x25, "K" }, { 0x26, "L" }, { 0x27, ";" }, { 0x28, "'" }, { 0x29, "`" }, { 0x2A, "Left Shift" }, { 0x2B, "\\" },
+				{ 0x2C, "Z" }, { 0x2D, "X" }, { 0x2E, "C" }, { 0x2F, "V" }, { 0x30, "B" }, { 0x31, "N" }, { 0x32, "M" }, { 0x33, "," }, { 0x34, "." },
+				{ 0x35, "/" }, { 0x36, "Right Shift" }, { 0x37, "Num *" }, { 0x38, "Left Alt" }, { 0x39, "Space" }, { 0x3A, "Caps Lock" },
+				{ 0x45, "Num Lock" }, { 0x46, "Scroll Lock" }, { 0x47, "Num 7" }, { 0x48, "Num 8" }, { 0x49, "Num 9" }, { 0x4A, "Num -" },
+				{ 0x4B, "Num 4" }, { 0x4C, "Num 5" }, { 0x4D, "Num 6" }, { 0x4E, "Num +" }, { 0x4F, "Num 1" }, { 0x50, "Num 2" }, { 0x51, "Num 3" },
+				{ 0x52, "Num 0" }, { 0x53, "Num ." }, { 0x57, "F11" }, { 0x58, "F12" }, { 0x9C, "Num Enter" }, { 0x9D, "Right Ctrl" },
+				{ 0xB5, "Num /" }, { 0xB7, "Print Screen" }, { 0xB8, "Right Alt" }, { 0xC5, "Pause" }, { 0xC7, "Home" }, { 0xC8, "Up" },
+				{ 0xC9, "Page Up" }, { 0xCB, "Left" }, { 0xCD, "Right" }, { 0xCF, "End" }, { 0xD0, "Down" }, { 0xD1, "Page Down" },
+				{ 0xD2, "Insert" }, { 0xD3, "Delete" }
+			};
+			const auto it = names.find(a_code);
+			return it != names.end() ? it->second : std::format("key {}", a_code);
+		}
+
+		bool MenuShown() { return NowMs() - g_lastDrawMs.load() < 500; }
+
+		// ---- the search field holds the keyboard while it is focused (ControlMap counts: one false per true) ----
+		// Without this, letters and digits typed into the menu also reached the game (1-8 = favorites hot keys).
+		std::atomic_bool g_textInput{ false };
+
+		void SetTextInput(bool a_allow)
+		{
+			if (g_textInput.exchange(a_allow) == a_allow) {
+				return;
+			}
+			if (auto* controls = RE::ControlMap::GetSingleton()) {
+				controls->AllowTextInput(a_allow);
 			}
 		}
 
-		// an option whose MCM handler asks for confirmation: the menu asks, the change is queued only on "Yes"
+		// ---- key capture: click a key button, then press the new key ----
+		// Two readers, whichever sees the press first: SMF's input callback (input thread; it also keeps the key from
+		// the menu and the game) and a poll of the keyboard state while a page is drawn (render thread), so binding
+		// works even when SMF does not call back. Esc cancels; SMF's own menu key is never taken (it closes the menu,
+		// and the close ends the capture). The capture also ends when another page is shown.
+		std::mutex            g_keyLock;
+		int                   g_captureId{ -1 };   // option waiting for a key
+		size_t                g_capturePage{ 0 };
+		std::optional<int>    g_captured;          // code read by either reader, 0 = cancelled
+		std::array<bool, 256> g_heldAtStart{};     // keys already down when the capture began (the poll ignores them)
+		std::array<bool, 256> g_heldBefore{};
+		size_t                g_currentPage{ 0 };  // render thread: the page being drawn
+
+		int MenuToggleKey()  // SKSEMenuFramework.ini [General] ToggleKey, by name ("F1"); F1 when unreadable
+		{
+			static const int code = [] {
+				char       name[64]{};
+				const auto ini = (std::filesystem::current_path() / "Data/SKSE/Plugins/SKSEMenuFramework.ini").string();
+				GetPrivateProfileStringA("General", "ToggleKey", "F1", name, sizeof(name), ini.c_str());
+				const auto wanted = Lower(std::string(name));
+				for (int c = 1; c < 256; ++c) {
+					if (Lower(KeyName(c)) == wanted) {
+						return c;
+					}
+				}
+				return 0x3B;
+			}();
+			return code;
+		}
+
+		void CancelCapture()
+		{
+			std::scoped_lock lock(g_keyLock);
+			g_captureId = -1;
+			g_captured.reset();
+		}
+
+		void ReadKeyboard(std::array<bool, 256>& a_out)
+		{
+			a_out.fill(false);
+			auto* devices = RE::BSInputDeviceManager::GetSingleton();
+			auto* keyboard = devices ? devices->GetKeyboard() : nullptr;
+			if (!keyboard) {
+				return;
+			}
+			const auto& keys = keyboard->GetRuntimeData().curState;  // DirectInput state; IsPressed would link the device's vtable
+			for (size_t c = 1; c < 256; ++c) {
+				a_out[c] = (keys[c] & 0x80) != 0;
+			}
+		}
+
+		void StartCapture(int a_id, size_t a_page)
+		{
+			std::array<bool, 256> held{};
+			ReadKeyboard(held);
+			std::scoped_lock lock(g_keyLock);
+			g_captureId = a_id;
+			g_capturePage = a_page;
+			g_captured.reset();
+			g_heldAtStart = held;
+			g_heldBefore = held;
+		}
+
+		// what a pressed code means for a running capture: nullopt = not ours, 0 = cancel, else the new key
+		std::optional<int> Captures(int a_code)
+		{
+			if (a_code == 0x01) {
+				return 0;
+			}
+			if (a_code == MenuToggleKey()) {
+				return std::nullopt;
+			}
+			return a_code;
+		}
+
+		// the menu closed: no capture, no text field holding the keyboard
+		void MenuClosed()
+		{
+			CancelCapture();
+			SetTextInput(false);
+		}
+
+		bool __stdcall OnCaptureInput(RE::InputEvent* a_event)
+		{
+			const auto* button = a_event ? a_event->AsButtonEvent() : nullptr;
+			if (!button) {
+				return false;
+			}
+			if (!MenuShown()) {  // no page drawn for 500 ms (the close event missed): end what the page held
+				if (g_textInput.load()) {
+					SetTextInput(false);
+				}
+				CancelCapture();
+				return false;
+			}
+			std::scoped_lock lock(g_keyLock);
+			if (g_captureId < 0) {
+				return false;
+			}
+			int code = static_cast<int>(button->GetIDCode());
+			switch (button->GetDevice()) {
+			case RE::INPUT_DEVICE::kKeyboard:
+				break;
+			case RE::INPUT_DEVICE::kMouse:
+				if (code < 2 || code > 7) {
+					return false;  // left / right clicks drive the menu itself; the wheel scrolls it
+				}
+				code += 256;
+				break;
+			default:
+				return false;
+			}
+			const auto result = Captures(code);
+			if (!result) {
+				return false;  // SMF's menu key works as always
+			}
+			if (button->IsDown() && !g_captured) {
+				g_captured = *result;
+			}
+			return true;  // the key is not typed into the menu or passed to the game
+		}
+
+		void PollCapture()  // render thread, once a frame while a page is drawn
+		{
+			{
+				std::scoped_lock lock(g_keyLock);
+				if (g_captureId < 0 || g_captured) {
+					return;
+				}
+			}
+			std::array<bool, 256> now{};
+			ReadKeyboard(now);
+			std::scoped_lock lock(g_keyLock);
+			if (g_captureId < 0 || g_captured) {
+				return;
+			}
+			for (int c = 1; c < 256; ++c) {
+				if (now[c] && !g_heldBefore[c] && !g_heldAtStart[c]) {
+					if (const auto result = Captures(c)) {
+						g_captured = *result;
+						break;
+					}
+				}
+				if (!now[c]) {
+					g_heldAtStart[c] = false;  // released: a later press of it counts
+				}
+			}
+			g_heldBefore = now;
+		}
+
+		// ---- keys two actions share ----
+		// SL Survival's own keys (as they will be after this menu closes) plus the game controls on the keyboard and
+		// mouse - the clash SkyUI reported to the MCM - plus SMF's menu key. AIO and Status on one key is a real
+		// break: _SLS_AllInOneKey then opens only the All In One menu, and rebinding one of them unregisters both.
+		struct KeyUse
+		{
+			int         code{ 0 };
+			std::string name;
+			int         id{ -1 };  // option id, -1 = game control / menu key
+		};
+		std::vector<KeyUse> g_gameKeys;  // render thread: read once per menu open
+		std::vector<KeyUse> g_keyUses;   // render thread: rebuilt every frame
+
+		void ReadGameKeys()
+		{
+			g_gameKeys.clear();
+			g_gameKeys.push_back({ MenuToggleKey(), "SKSE Menu Framework (opens this menu)", -1 });
+			auto* controls = RE::ControlMap::GetSingleton();
+			if (!controls) {
+				return;
+			}
+			static const std::array<std::pair<const char*, const char*>, 38> events{ {
+				{ "Forward", "Forward" }, { "Back", "Back" }, { "Strafe Left", "Strafe Left" }, { "Strafe Right", "Strafe Right" },
+				{ "Activate", "Activate" }, { "Left Attack/Block", "Left Attack/Block" }, { "Right Attack/Block", "Right Attack/Block" },
+				{ "Ready Weapon", "Ready Weapon" }, { "Toggle POV", "Toggle POV" }, { "Jump", "Jump" }, { "Journal", "Journal" },
+				{ "Sprint", "Sprint" }, { "Sneak", "Sneak" }, { "Shout", "Shout" }, { "Run", "Run" }, { "Toggle Always Run", "Toggle Always Run" },
+				{ "Auto-Move", "Auto-Move" }, { "Quicksave", "Quicksave" }, { "Quickload", "Quickload" }, { "Tween Menu", "Character Menu" },
+				{ "Favorites", "Favorites" }, { "Hotkey1", "Favorites hot key 1" }, { "Hotkey2", "Favorites hot key 2" },
+				{ "Hotkey3", "Favorites hot key 3" }, { "Hotkey4", "Favorites hot key 4" }, { "Hotkey5", "Favorites hot key 5" },
+				{ "Hotkey6", "Favorites hot key 6" }, { "Hotkey7", "Favorites hot key 7" }, { "Hotkey8", "Favorites hot key 8" },
+				{ "Quick Inventory", "Inventory" }, { "Quick Magic", "Magic" }, { "Quick Stats", "Skills" }, { "Quick Map", "Map" },
+				{ "Wait", "Wait" }, { "Screenshot", "Screenshot" }, { "Console", "Console" }, { "Pause", "Pause / system menu" },
+				{ "Dual Attack", "Dual Attack" } } };
+			for (const auto& [event, name] : events) {
+				for (const auto device : { RE::INPUT_DEVICE::kKeyboard, RE::INPUT_DEVICE::kMouse }) {
+					const auto code = controls->GetMappedKey(event, device);
+					if (code == 0xFF || code == 0xFFFFFFFF || (device == RE::INPUT_DEVICE::kKeyboard && code == 0)) {
+						continue;  // not mapped on this device
+					}
+					const int c = static_cast<int>(code) + (device == RE::INPUT_DEVICE::kMouse ? 256 : 0);
+					if (c == 256 || c == 257) {
+						continue;  // left / right click: no keymap can take them
+					}
+					g_gameKeys.push_back({ c, name, -1 });
+				}
+			}
+		}
+
+		std::vector<std::string> Clashes(int a_id, int a_code)
+		{
+			std::vector<std::string> names;
+			if (a_code <= 0) {
+				return names;
+			}
+			for (const auto* list : { &g_keyUses, &g_gameKeys }) {
+				for (const auto& use : *list) {
+					if (use.code == a_code && use.id != a_id && std::ranges::find(names, use.name) == names.end()) {
+						names.push_back(use.name);
+					}
+				}
+			}
+			return names;
+		}
+
+		std::string Join(const std::vector<std::string>& a_names)
+		{
+			std::string out;
+			for (const auto& n : a_names) {
+				out += (out.empty() ? "" : ", ") + n;
+			}
+			return out;
+		}
+
+		// ---- yes / no ----
 		struct Ask
 		{
-			int         id{ 0 };
-			Pending     change;
-			std::string label, info;
+			std::string           text, info;
+			std::function<void()> yes;
 		};
 		std::optional<Ask> g_ask;  // render thread only
 		bool               g_askOpen{ false };
 
-		void Queue(int a_id, const Pending& a_change, bool a_confirm, const std::string& a_label, const std::string& a_info)
+		void AskFirst(std::string a_text, std::string a_info, std::function<void()> a_yes)
 		{
-			if (a_confirm) {
-				g_ask = Ask{ a_id, a_change, a_label, a_info };
-				g_askOpen = true;
-				return;
-			}
-			std::scoped_lock lock(g_pendLock);
-			g_pending[a_id] = a_change;
+			g_ask = Ask{ std::move(a_text), std::move(a_info), std::move(a_yes) };
+			g_askOpen = true;
 		}
 
 		void DrawAsk()
 		{
+			namespace ui = ImGuiMCP;
 			if (g_askOpen) {
-				ImGuiMCP::OpenPopup("Confirm##slsfw");
+				ui::OpenPopup("Confirm##slsfw");
 				g_askOpen = false;
 			}
-			if (ImGuiMCP::BeginPopupModal("Confirm##slsfw", nullptr, 0)) {
+			if (ui::BeginPopupModal("Confirm##slsfw", nullptr, 0)) {
 				if (g_ask) {
-					ImGuiMCP::TextWrapped("%s", g_ask->label.c_str());
+					ui::TextWrapped("%s", g_ask->text.c_str());
 					if (!g_ask->info.empty()) {
-						ImGuiMCP::TextWrapped("%s", g_ask->info.c_str());
+						ui::Spacing();
+						ui::TextDisabled("%s", g_ask->info.c_str());
 					}
-					ImGuiMCP::TextDisabled("The MCM asks for confirmation before this change.");
 				}
-				if (ImGuiMCP::Button("Yes")) {
-					if (g_ask) {
-						std::scoped_lock lock(g_pendLock);
-						g_pending[g_ask->id] = g_ask->change;
+				ui::Spacing();
+				if (ui::Button("Yes", ImGuiMCP::ImVec2(120.0f, 0.0f))) {
+					if (g_ask && g_ask->yes) {
+						g_ask->yes();
 					}
 					g_ask.reset();
-					ImGuiMCP::CloseCurrentPopup();
+					ui::CloseCurrentPopup();
 				}
-				ImGuiMCP::SameLine();
-				if (ImGuiMCP::Button("No")) {
+				ui::SameLine();
+				if (ui::Button("No", ImGuiMCP::ImVec2(120.0f, 0.0f))) {
 					g_ask.reset();
-					ImGuiMCP::CloseCurrentPopup();
+					ui::CloseCurrentPopup();
 				}
-				ImGuiMCP::EndPopup();
+				ui::EndPopup();
 			}
+		}
+
+		void Put(int a_id, const Pending& a_change)
+		{
+			std::scoped_lock lock(g_pendLock);
+			g_pending[a_id] = a_change;
+		}
+
+		// an option whose MCM handler asks for confirmation (or that wipes data at once): the menu asks first
+		void Queue(int a_id, const Pending& a_change, bool a_confirm, const std::string& a_label, const std::string& a_info)
+		{
+			if (a_confirm) {
+				AskFirst(std::format("{}: are you sure?\nIt runs when this menu closes.", a_label), a_info, [a_id, a_change] { Put(a_id, a_change); });
+				return;
+			}
+			Put(a_id, a_change);
+		}
+
+		// once a frame, before the controls: a capture that ended binds its key, asking first on a clash
+		void FinishCapture()
+		{
+			std::optional<std::pair<int, int>> done;
+			{
+				std::scoped_lock lock(g_keyLock);
+				if (g_captureId >= 0 && g_capturePage != g_currentPage) {  // another page is shown: give up
+					g_captureId = -1;
+					g_captured.reset();
+				}
+				if (g_captured && g_captureId >= 0) {
+					if (*g_captured != 0) {
+						done.emplace(g_captureId, *g_captured);
+					}
+					g_captureId = -1;
+					g_captured.reset();
+				}
+			}
+			if (!done) {
+				return;
+			}
+			const auto [id, code] = *done;
+			const auto clashes = Clashes(id, code);
+			if (clashes.empty()) {
+				Put(id, Pending{ static_cast<float>(code), 0 });
+				return;
+			}
+			AskFirst(std::format("{} is already used by: {}.\nBoth would react to that key. Bind it anyway?", KeyName(code), Join(clashes)), {},
+				[id, code] { Put(id, Pending{ static_cast<float>(code), 0 }); });
 		}
 
 		// one interactive row: shared by the static options and the capture-only pages
@@ -1024,95 +1342,425 @@ namespace SLSFW::SlsMenu
 			std::vector<std::string> items;
 		};
 
-		void DrawRow(const Row& r, const std::map<int, Pending>& a_pending)
+		// a card line: an option, or a text that only shows a value
+		struct Cell
 		{
-			ImGuiMCP::PushID(r.id);
-			ImGuiMCP::BeginDisabled(r.locked);
-			const auto  wait = a_pending.find(r.id);
-			std::string label = r.label;
-			if (wait != a_pending.end()) {
-				label += "  *";
+			bool        isInfo{ false };
+			std::string label, value;
+			Row         row;
+		};
+
+		struct Card
+		{
+			std::string       title;
+			std::vector<Cell> cells;
+			bool              keys{ false };  // holds a key binding: drawn first, across the whole page
+		};
+
+		const ImGuiMCP::ImVec4 kChanged{ 1.0f, 0.80f, 0.35f, 1.0f };  // a change waiting for the menu to close
+		const ImGuiMCP::ImVec4 kClash{ 1.0f, 0.55f, 0.25f, 1.0f };
+
+		// the key's name as a button (click, then press the new key) and a small x that unbinds it
+		void KeyButton(const Row& r, int a_code)
+		{
+			namespace ui = ImGuiMCP;
+			int waiting = -1;
+			{
+				std::scoped_lock lock(g_keyLock);
+				waiting = g_captureId;
 			}
+			const bool  mine = waiting == r.id;
+			const bool  bound = a_code > 0;
+			const auto  clashes = Clashes(r.id, a_code);
+			const float x = ui::GetFrameHeight();
+			const float gap = ui::GetStyle()->ItemSpacing.x;
+			const float width = std::max(60.0f, ui::GetContentRegionAvail().x - x - gap);
+			int         colors = 0;
+			if (mine) {
+				ui::PushStyleColor(ImGuiMCP::ImGuiCol_Button, ImGuiMCP::ImVec4(0.55f, 0.36f, 0.12f, 1.0f));
+				++colors;
+			} else if (!bound) {
+				ui::PushStyleColor(ImGuiMCP::ImGuiCol_Text, ImGuiMCP::ImVec4(0.55f, 0.55f, 0.55f, 1.0f));
+				++colors;
+			} else if (!clashes.empty()) {
+				ui::PushStyleColor(ImGuiMCP::ImGuiCol_Text, kClash);
+				++colors;
+			}
+			std::string text = mine ? "Press a key (Esc cancels)" : bound ? KeyName(a_code) : "not set";
+			if (!mine && !clashes.empty()) {
+				text += "  (!)";
+			}
+			if (ui::Button(text.c_str(), ImGuiMCP::ImVec2(width, 0.0f)) && !r.locked) {
+				if (mine) {
+					CancelCapture();
+				} else {
+					StartCapture(r.id, g_currentPage);
+				}
+			}
+			ui::PopStyleColor(colors);
+			if (ui::IsItemHovered() && !mine) {
+				if (clashes.empty()) {
+					ui::SetTooltip("Click, then press the new key");
+				} else {
+					ui::SetTooltip("Also on this key: %s\nClick, then press the new key", Join(clashes).c_str());
+				}
+			}
+			ui::SameLine();
+			ui::BeginDisabled(!bound);
+			if (ui::Button("x", ImGuiMCP::ImVec2(x, 0.0f))) {
+				Put(r.id, Pending{ -1.0f, 0 });
+			}
+			ui::EndDisabled();
+			if (ui::IsItemHovered()) {
+				ui::SetTooltip("Unbind");
+			}
+		}
+
+		void Tip(const std::string& a_info, bool a_changed)
+		{
+			if (!ImGuiMCP::IsItemHovered()) {
+				return;
+			}
+			if (a_changed) {
+				ImGuiMCP::SetTooltip("%s%sChanged - applied when this menu closes.", a_info.c_str(), a_info.empty() ? "" : "\n\n");
+			} else if (!a_info.empty()) {
+				ImGuiMCP::SetTooltip("%s", a_info.c_str());
+			}
+		}
+
+		// one table row: the label on the left, the control in a column of its own
+		void DrawCell(const Cell& a_cell, const std::map<int, Pending>& a_pending)
+		{
+			namespace ui = ImGuiMCP;
+			ui::TableNextRow();
+			ui::TableNextColumn();
+			if (a_cell.isInfo) {
+				ui::TextWrapped("%s", a_cell.label.c_str());
+				ui::TableNextColumn();
+				if (a_cell.value.empty()) {
+					ui::TextDisabled("-");
+				} else {
+					ui::TextWrapped("%s", a_cell.value.c_str());
+				}
+				return;
+			}
+			const Row& r = a_cell.row;
+			ui::PushID(r.id);
+			const auto wait = a_pending.find(r.id);
+			const bool changed = wait != a_pending.end();
+			ui::AlignTextToFramePadding();
+			if (changed) {
+				ui::PushStyleColor(ImGuiMCP::ImGuiCol_Text, kChanged);
+			}
+			ui::TextWrapped("%s", r.label.c_str());
+			if (changed) {
+				ui::PopStyleColor(1);
+			}
+			Tip(r.info, changed);
+			ui::TableNextColumn();
+			ui::BeginDisabled(r.locked);
+			const float full = ui::GetContentRegionAvail().x;
+			ui::SetNextItemWidth(-1.0f);
 			switch (r.type) {
 			case Type::kToggle:
-				if (r.value || (wait != a_pending.end() && wait->second.presses == 0)) {
-					bool on = wait != a_pending.end() ? wait->second.value != 0.0f : *r.value != 0.0f;
-					if (ImGuiMCP::Checkbox(label.c_str(), std::addressof(on))) {
+				if (r.value || (changed && wait->second.presses == 0)) {
+					bool on = changed ? wait->second.value != 0.0f : *r.value != 0.0f;
+					if (ui::Checkbox("##v", std::addressof(on))) {
 						Queue(r.id, Pending{ on ? 1.0f : 0.0f, 0 }, r.confirm, r.label, r.info);
 					}
 				} else {
-					const int   presses = wait != a_pending.end() ? wait->second.presses : 0;
-					std::string text = label + (presses % 2 ? "  (will switch)" : "  (reading...)");
-					if (ImGuiMCP::Button(text.c_str())) {
+					// state not readable yet: a press switches it
+					const int presses = changed ? wait->second.presses : 0;
+					if (ui::Button(presses % 2 ? "Will switch" : "Switch", ImGuiMCP::ImVec2(full, 0.0f))) {
 						Queue(r.id, Pending{ 0.0f, presses + 1 }, r.confirm, r.label, r.info);
 					}
 				}
 				break;
 			case Type::kSlider:
-				if (!r.rangeKnown) {
-					ImGuiMCP::TextDisabled("%s  (reading...)", label.c_str());
+				if (!r.rangeKnown || (!r.value && !changed)) {
+					ui::TextDisabled("reading...");
 				} else {
-					float v = wait != a_pending.end() ? wait->second.value : r.value.value_or(r.def);
-					if (ImGuiMCP::SliderFloat(label.c_str(), std::addressof(v), r.min, r.max, r.fmt.c_str())) {
+					float v = changed ? wait->second.value : *r.value;
+					if (ui::SliderFloat("##v", std::addressof(v), r.min, r.max, r.fmt.c_str())) {
 						if (r.step > 0.0f) {
 							v = r.min + std::round((v - r.min) / r.step) * r.step;
 						}
 						v = std::clamp(v, r.min, r.max);
 						Queue(r.id, Pending{ v, 0 }, r.confirm, r.label, r.info);
 					}
-					if (!r.value && wait == a_pending.end()) {
-						ImGuiMCP::SameLine();
-						ImGuiMCP::TextDisabled("(reading...)");
-					}
 				}
 				break;
 			case Type::kMenu:
 				{
 					const int   count = static_cast<int>(r.items.size());
-					const int   current = static_cast<int>(wait != a_pending.end() ? wait->second.value : r.value.value_or(-1.0f));
+					const int   current = static_cast<int>(changed ? wait->second.value : r.value.value_or(-1.0f));
 					const char* preview = current >= 0 && current < count ? r.items[current].c_str() : "?";
-					if (count > 0 && ImGuiMCP::BeginCombo(label.c_str(), preview)) {
+					if (count == 0) {
+						ui::TextDisabled("reading...");
+					} else if (ui::BeginCombo("##v", preview)) {
 						for (int i = 0; i < count; ++i) {
-							if (ImGuiMCP::Selectable(r.items[i].c_str(), i == current)) {
+							if (ui::Selectable(r.items[i].c_str(), i == current)) {
 								Queue(r.id, Pending{ static_cast<float>(i), 0 }, r.confirm, r.label, r.info);
 							}
 						}
-						ImGuiMCP::EndCombo();
-					} else if (count == 0) {
-						ImGuiMCP::TextDisabled("%s  (reading...)", label.c_str());
+						ui::EndCombo();
 					}
 					break;
 				}
 			case Type::kKeyMap:
-				{
-					int code = static_cast<int>(wait != a_pending.end() ? wait->second.value : r.value.value_or(0.0f));
-					if (ImGuiMCP::InputInt(label.c_str(), std::addressof(code), 1, 10)) {
-						Queue(r.id, Pending{ static_cast<float>(std::clamp(code, 0, 255)), 0 }, r.confirm, r.label, r.info);
-					}
-					break;
-				}
+				KeyButton(r, static_cast<int>(changed ? wait->second.value : r.value.value_or(0.0f)));
+				break;
 			case Type::kButton:
-				{
-					const bool queued = wait != a_pending.end();
-					if (ImGuiMCP::Button(queued ? (r.label + "  (queued)").c_str() : r.label.c_str()) && !queued) {
-						Queue(r.id, Pending{ 0.0f, 1 }, r.confirm, r.label, r.info);
-					}
-					break;
+				if (ui::Button(changed ? "Queued" : "Run", ImGuiMCP::ImVec2(full, 0.0f)) && !changed) {
+					Queue(r.id, Pending{ 0.0f, 1 }, r.confirm, r.label, r.info);
 				}
+				break;
 			default:
 				break;
 			}
-			ImGuiMCP::EndDisabled();
-			Help(r.info);
-			ImGuiMCP::PopID();
+			ui::EndDisabled();
+			if (r.type != Type::kKeyMap) {
+				Tip(r.info, changed);
+			}
+			ui::PopID();
+		}
+
+		void DrawCard(const Card& a_card, int a_id, const std::map<int, Pending>& a_pending)
+		{
+			namespace ui = ImGuiMCP;
+			ui::PushID(a_id);
+			ui::BeginChild("card", ImGuiMCP::ImVec2(0, 0), ImGuiMCP::ImGuiChildFlags_Border | ImGuiMCP::ImGuiChildFlags_AutoResizeY);
+			if (!a_card.title.empty()) {
+				ui::SeparatorText(a_card.title.c_str());
+			}
+			if (ui::BeginTable("rows", 2, ImGuiMCP::ImGuiTableFlags_SizingStretchProp)) {
+				ui::TableSetupColumn("label", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 1.4f);
+				ui::TableSetupColumn("control", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 1.0f);
+				for (const auto& cell : a_card.cells) {
+					DrawCell(cell, a_pending);
+				}
+				ui::EndTable();
+			}
+			ui::EndChild();
+			ui::PopID();
+		}
+
+		// key cards first and across the page, then the rest in two columns (one when narrow), balanced by rows
+		void DrawCards(const std::vector<Card>& a_cards, const std::map<int, Pending>& a_pending)
+		{
+			namespace ui = ImGuiMCP;
+			std::vector<size_t> rest;
+			for (size_t i = 0; i < a_cards.size(); ++i) {
+				if (a_cards[i].keys) {
+					DrawCard(a_cards[i], static_cast<int>(i), a_pending);
+					ui::Spacing();
+				} else {
+					rest.push_back(i);
+				}
+			}
+			if (rest.empty()) {
+				return;
+			}
+			const int                        columns = ui::GetContentRegionAvail().x > 760.0f ? 2 : 1;
+			std::vector<std::vector<size_t>> placed(columns);
+			std::vector<size_t>              load(columns, 0);
+			for (const auto i : rest) {
+				const auto col = static_cast<size_t>(std::ranges::min_element(load) - load.begin());
+				placed[col].push_back(i);
+				load[col] += a_cards[i].cells.size() + 2;
+			}
+			if (!ui::BeginTable("cards", columns, ImGuiMCP::ImGuiTableFlags_SizingStretchSame)) {
+				return;
+			}
+			ui::TableNextRow();
+			for (int c = 0; c < columns; ++c) {
+				ui::TableNextColumn();
+				for (const auto i : placed[c]) {
+					DrawCard(a_cards[i], static_cast<int>(i), a_pending);
+				}
+			}
+			ui::EndTable();
+		}
+
+		// a static option as a card line; nullopt = the page hides it right now
+		std::optional<Cell> StaticCell(const Option& o, const Snapshot& snap, const Capture& cap)
+		{
+			const CapItem* c = nullptr;
+			if (const auto m = cap.byOption.find(o.id); m != cap.byOption.end()) {
+				c = std::addressof(cap.items[m->second]);
+			}
+			if (c && (c->flags & 2)) {
+				return std::nullopt;  // OPTION_FLAG_HIDDEN
+			}
+			Cell cell;
+			if (o.type == Type::kInfo) {
+				cell.isInfo = true;
+				cell.label = o.label;
+				cell.value = c ? Translate(c->value) : std::string{};
+				return cell;
+			}
+			Row& r = cell.row;
+			r.id = o.id;
+			r.type = o.type;
+			r.label = o.label;
+			r.info = o.info;
+			r.confirm = o.confirm;
+			r.fmt = o.fmt;
+			r.min = o.min;
+			r.max = o.max;
+			r.step = o.step;
+			r.def = o.def;
+			const bool hardLocked = o.hard && snap.hardLocked;
+			r.locked = hardLocked || (c && (c->flags & 1));
+			if (const auto known = snap.values.find(o.id); known != snap.values.end()) {
+				r.value = known->second;
+			} else if (c) {
+				r.value = o.type == Type::kMenu ? c->start : ParseFloat(c->value);
+			}
+			if (o.type == Type::kMenu) {
+				if (const auto items = snap.menus.find(o.id); items != snap.menus.end() && !items->second.empty()) {
+					r.items = items->second;
+				} else if (c) {
+					r.items = c->items;
+				}
+			}
+			if (o.rangeRuntime) {
+				r.rangeKnown = c && c->min && c->max;
+				if (r.rangeKnown) {
+					r.min = *c->min;
+					r.max = *c->max;
+					r.step = c->step.value_or(o.step);
+					r.def = c->def.value_or(r.min);
+				}
+			}
+			if (hardLocked) {
+				r.info = "Locked by Hardcore mode.\n\n" + r.info;
+			} else if (o.confirm) {
+				r.info = "Asks for confirmation.\n\n" + r.info;
+			}
+			return cell;
+		}
+
+		bool Has(const std::string& a_text, const std::string& a_needle) { return a_needle.empty() || Lower(a_text).find(a_needle) != std::string::npos; }
+
+		// a page as cards: every MCM header starts one. With a needle, only the matching lines (or the whole card when
+		// its title matches), card titles prefixed with the page.
+		std::vector<Card> PageCards(size_t a_page, const Snapshot& snap, const Capture& cap, const std::string& a_needle = {})
+		{
+			const auto&       page = g_pages[a_page];
+			const bool        searching = !a_needle.empty();
+			const bool        pageHit = searching && Has(page.title, a_needle);
+			std::vector<Card> cards;
+			const auto        start = [&](const std::string& a_title) {
+				cards.push_back(Card{ searching ? page.title + (a_title.empty() ? "" : " - " + a_title) : a_title, {}, false });
+			};
+			const auto add = [&](Cell a_cell, const std::string& a_info) {
+				if (cards.empty()) {
+					start({});
+				}
+				auto&      card = cards.back();
+				const bool hit = !searching || pageHit || Has(card.title, a_needle) || Has(a_cell.isInfo ? a_cell.label : a_cell.row.label, a_needle) ||
+				                 Has(a_info, a_needle);
+				if (hit) {
+					card.keys = card.keys || (!a_cell.isInfo && a_cell.row.type == Type::kKeyMap);
+					card.cells.push_back(std::move(a_cell));
+				}
+			};
+			if (page.dynamic) {
+				for (int i = 0; i < static_cast<int>(cap.items.size()); ++i) {
+					const auto& c = cap.items[i];
+					if ((c.flags & 2) || c.type == 'E') {
+						continue;  // OPTION_FLAG_HIDDEN, empty slot
+					}
+					const auto label = Translate(c.label);
+					if (c.type == 'H') {
+						start(label);
+						continue;
+					}
+					Cell cell;
+					if (c.type == 'T') {
+						cell.isInfo = true;
+						cell.label = label;
+						cell.value = Translate(c.value);
+						add(std::move(cell), {});
+						continue;
+					}
+					Row& r = cell.row;
+					r.id = kDynIdBase + static_cast<int>(a_page) * 1024 + i;
+					r.type = c.type == 'G' ? Type::kToggle : c.type == 'S' ? Type::kSlider : c.type == 'M' ? Type::kMenu : c.type == 'K' ? Type::kKeyMap : Type::kText;
+					if (r.type == Type::kText) {
+						continue;
+					}
+					r.label = label;
+					r.info = Translate(c.info);
+					r.locked = (c.flags & 1) != 0;
+					r.value = r.type == Type::kMenu ? c.start : ParseFloat(c.value);
+					r.fmt = SkyFormat(c.fmt);
+					r.min = c.min.value_or(0.0f);
+					r.max = c.max.value_or(100.0f);
+					r.step = c.step.value_or(1.0f);
+					r.def = c.def.value_or(r.min);
+					r.rangeKnown = r.type != Type::kSlider || (c.min && c.max);
+					r.items = c.items;
+					const auto info = r.info;
+					add(std::move(cell), info);
+				}
+			} else {
+				for (const auto& o : page.items) {
+					if (o.type == Type::kText) {
+						start(o.label);
+						continue;
+					}
+					if (auto cell = StaticCell(o, snap, cap)) {
+						add(std::move(*cell), o.info);
+					}
+				}
+			}
+			std::erase_if(cards, [](const Card& c) { return c.cells.empty(); });
+			for (auto& c : cards) {
+				if (c.keys && !searching && (c.title.empty() || c.title == "Keys")) {
+					c.title = "Hotkeys";
+				}
+			}
+			return cards;
+		}
+
+		char                  g_search[64]{};       // one search for all pages: it stays while you move between them
+		std::atomic_uint32_t  g_capWantMask{ 0 };   // pages the search shows but has not read yet (main thread reads them)
+
+		// sliders on a page that are not at their default: their reset values
+		std::vector<std::pair<int, float>> SliderResets(const std::vector<Card>& a_cards, const std::map<int, Pending>& a_pending, size_t& a_sliders)
+		{
+			std::vector<std::pair<int, float>> out;
+			a_sliders = 0;
+			for (const auto& card : a_cards) {
+				for (const auto& cell : card.cells) {
+					const auto& r = cell.row;
+					if (cell.isInfo || r.type != Type::kSlider || r.locked || !r.rangeKnown) {
+						continue;
+					}
+					++a_sliders;
+					const auto  wait = a_pending.find(r.id);
+					const float now = wait != a_pending.end() ? wait->second.value : r.value.value_or(r.def);
+					if (std::abs(now - r.def) > 0.0001f) {
+						out.emplace_back(r.id, r.def);
+					}
+				}
+			}
+			return out;
 		}
 
 		void DrawPage(size_t a_page)
 		{
+			namespace ui = ImGuiMCP;
 			if (a_page >= g_pages.size()) {
 				return;
 			}
+			if (!MenuShown()) {  // the menu just opened: read the game's key bindings once
+				ReadGameKeys();
+			}
 			g_lastDrawMs = NowMs();
+			g_currentPage = a_page;
 			const auto& page = g_pages[a_page];
 			Snapshot     snap;
 			{
@@ -1135,110 +1783,110 @@ namespace SLSFW::SlsMenu
 				g_capWant = static_cast<int>(a_page);  // the main thread asks the MCM for this page
 			}
 			if (!snap.loaded) {
-				ImGuiMCP::TextDisabled("Reading SL Survival settings...");
+				ui::TextDisabled("Reading SL Survival settings...");
 				return;
 			}
-			ImGuiMCP::TextDisabled("Changes are applied when this menu closes. %zu waiting.", pending.size());
-			ImGuiMCP::TextDisabled("They are also remembered and applied on every new game after RaceMenu (UserSettings.json).");
-			ImGuiMCP::Separator();
 
-			if (page.dynamic) {
-				if (!cap.done) {
-					ImGuiMCP::TextDisabled("Reading this page from SL Survival...");
+			// SL Survival's keys as they will be after the menu closes
+			g_keyUses.clear();
+			for (const auto& p : g_pages) {
+				for (const auto& o : p.items) {
+					if (o.type != Type::kKeyMap) {
+						continue;
+					}
+					std::optional<float> v;
+					if (const auto w = pending.find(o.id); w != pending.end()) {
+						v = w->second.value;
+					} else if (const auto k = snap.values.find(o.id); k != snap.values.end()) {
+						v = k->second;
+					}
+					if (v && *v > 0.0f) {
+						g_keyUses.push_back({ static_cast<int>(*v), o.label, o.id });
+					}
 				}
-				for (int i = 0; i < static_cast<int>(cap.items.size()); ++i) {
-					const auto& c = cap.items[i];
-					if (c.flags & 2) {
-						continue;  // OPTION_FLAG_HIDDEN
-					}
-					const auto label = Translate(c.label);
-					if (c.type == 'H') {
-						ImGuiMCP::SeparatorText(label.c_str());
-						continue;
-					}
-					if (c.type == 'E') {
-						continue;
-					}
-					if (c.type == 'T') {
-						ImGuiMCP::Text("%s: %s", label.c_str(), Translate(c.value).c_str());
-						continue;
-					}
-					Row r;
-					r.id = kDynIdBase + static_cast<int>(a_page) * 1024 + i;
-					r.type = c.type == 'G' ? Type::kToggle : c.type == 'S' ? Type::kSlider : c.type == 'M' ? Type::kMenu : c.type == 'K' ? Type::kKeyMap : Type::kText;
-					if (r.type == Type::kText) {
-						continue;
-					}
-					r.label = label;
-					r.info = Translate(c.info);
-					r.locked = (c.flags & 1) != 0;
-					r.value = r.type == Type::kMenu ? c.start : ParseFloat(c.value);
-					r.fmt = SkyFormat(c.fmt);
-					r.min = c.min.value_or(0.0f);
-					r.max = c.max.value_or(100.0f);
-					r.step = c.step.value_or(1.0f);
-					r.def = c.def.value_or(r.min);
-					r.rangeKnown = r.type != Type::kSlider || (c.min && c.max);
-					r.items = c.items;
-					DrawRow(r, pending);
+			}
+			PollCapture();
+			FinishCapture();
+
+			// search, reset, status
+			ui::SetNextItemWidth(260.0f);
+			ui::InputTextWithHint("##search", "Search all pages", g_search, sizeof(g_search));
+			SetTextInput(ui::IsItemActive());  // letters go to the field, not to the game
+			if (g_search[0]) {
+				ui::SameLine();
+				if (ui::Button("Clear search")) {
+					g_search[0] = 0;
 				}
+			}
+			const std::string needle = Lower(g_search);
+			std::vector<Card> cards;
+			if (needle.empty()) {
+				cards = PageCards(a_page, snap, cap);
+				if (!page.dynamic) {
+					size_t     sliders = 0;
+					const auto resets = SliderResets(cards, pending, sliders);
+					ui::SameLine();
+					ui::BeginDisabled(resets.empty());
+					if (ui::Button("Reset sliders to defaults")) {
+						AskFirst(std::format("Reset {} of the {} sliders on \"{}\" to their defaults?", resets.size(), sliders, page.title),
+							"Toggles and lists keep their values: SL Survival stores no default for them.\nThe reset runs when this menu closes.",
+							[resets] {
+								std::scoped_lock lock(g_pendLock);
+								for (const auto& [id, value] : resets) {
+									g_pending[id] = Pending{ value, 0 };
+								}
+							});
+					}
+					ui::EndDisabled();
+					if (ui::IsItemHovered()) {
+						ui::SetTooltip(resets.empty() ? "Every slider on this page is at its default." : "Puts this page's sliders back to their defaults (asks first).");
+					}
+				}
+			}
+			ui::SameLine();
+			if (pending.empty()) {
+				ui::TextDisabled("No changes waiting");
+			} else {
+				ui::TextColored(kChanged, "%zu change(s) - applied when this menu closes", pending.size());
+			}
+			if (ui::IsItemHovered()) {
+				ui::SetTooltip("Changes are applied through SL Survival's MCM when this menu closes.\nThey are also remembered and applied on every new game after RaceMenu (UserSettings.json).");
+			}
+			ui::Spacing();
+
+			if (!needle.empty()) {
+				std::vector<Capture> caps;
+				{
+					std::scoped_lock lock(g_capLock);
+					caps = g_caps;
+				}
+				std::uint32_t want = 0;
+				for (size_t p = 0; p < g_pages.size(); ++p) {
+					auto found = PageCards(p, snap, caps[p], needle);
+					if (!found.empty() && !caps[p].requested) {
+						want |= 1u << p;  // values and hidden flags come with the page's capture
+					}
+					for (auto& c : found) {
+						cards.push_back(std::move(c));
+					}
+					if (g_pages[p].dynamic && !caps[p].requested) {
+						want |= 1u << p;  // loop-built pages are known only from their capture
+					}
+				}
+				if (want) {
+					g_capWantMask |= want;
+				}
+				if (cards.empty()) {
+					ui::TextDisabled("Nothing found.");
+				}
+				DrawCards(cards, pending);
 				DrawAsk();
 				return;
 			}
-
-			for (const auto& o : page.items) {
-				if (o.type == Type::kText) {
-					ImGuiMCP::SeparatorText(o.label.c_str());
-					continue;
-				}
-				const CapItem* c = nullptr;
-				if (const auto m = cap.byOption.find(o.id); m != cap.byOption.end()) {
-					c = std::addressof(cap.items[m->second]);
-				}
-				if (c && (c->flags & 2)) {
-					continue;  // the page hides it right now (OPTION_FLAG_HIDDEN)
-				}
-				Row r;
-				r.id = o.id;
-				r.type = o.type;
-				r.label = o.label;
-				r.info = o.info;
-				r.confirm = o.confirm;
-				r.fmt = o.fmt;
-				r.min = o.min;
-				r.max = o.max;
-				r.step = o.step;
-				r.def = o.def;
-				const bool hardLocked = o.hard && snap.hardLocked;
-				r.locked = hardLocked || (c && (c->flags & 1));
-				if (const auto known = snap.values.find(o.id); known != snap.values.end()) {
-					r.value = known->second;
-				} else if (c) {
-					r.value = o.type == Type::kMenu ? c->start : ParseFloat(c->value);
-				}
-				if (o.type == Type::kMenu) {
-					if (const auto items = snap.menus.find(o.id); items != snap.menus.end() && !items->second.empty()) {
-						r.items = items->second;
-					} else if (c) {
-						r.items = c->items;
-					}
-				}
-				if (o.rangeRuntime) {
-					r.rangeKnown = c && c->min && c->max;
-					if (r.rangeKnown) {
-						r.min = *c->min;
-						r.max = *c->max;
-						r.step = c->step.value_or(o.step);
-						r.def = c->def.value_or(r.min);
-					}
-				}
-				if (hardLocked) {
-					r.info = "Locked by Hardcore mode.\n\n" + r.info;
-				} else if (o.confirm) {
-					r.info = "Asks for confirmation.\n\n" + r.info;
-				}
-				DrawRow(r, pending);
+			if (page.dynamic && !cap.done) {
+				ui::TextDisabled("Reading this page from SL Survival...");
 			}
+			DrawCards(cards, pending);
 			DrawAsk();
 		}
 
@@ -1263,6 +1911,7 @@ namespace SLSFW::SlsMenu
 				g_open = true;  // Tick does the open work, also when only page drawing shows the menu is open
 			} else if (a_type == SKSEMenuFramework::Model::EventType::kCloseMenu) {
 				g_open = false;
+				MenuClosed();
 			}
 		}
 
@@ -1270,7 +1919,8 @@ namespace SLSFW::SlsMenu
 		{
 			Option o;
 			const auto t = a_j.value("type", "text");
-			o.type = t == "toggle" ? Type::kToggle : t == "slider" ? Type::kSlider : t == "menu" ? Type::kMenu : t == "keymap" ? Type::kKeyMap : t == "button" ? Type::kButton : Type::kText;
+			// "header" (MCM section title) and anything unknown: a separator line with text
+			o.type = t == "toggle" ? Type::kToggle : t == "slider" ? Type::kSlider : t == "menu" ? Type::kMenu : t == "keymap" ? Type::kKeyMap : t == "button" ? Type::kButton : t == "info" ? Type::kInfo : Type::kText;
 			o.id = a_j.value("id", 0);
 			o.label = a_j.value("label", "");
 			o.info = a_j.value("info", "");
@@ -1345,8 +1995,8 @@ namespace SLSFW::SlsMenu
 			std::map<std::string, int> seen;
 			for (size_t i = 0; i < g_pages[p].items.size(); ++i) {
 				const auto& o = g_pages[p].items[i];
-				if (o.type == Type::kText) {
-					continue;
+				if (o.type == Type::kText || o.type == Type::kInfo) {
+					continue;  // nothing to set
 				}
 				g_where[o.id] = { p, i };
 				++options;
@@ -1364,7 +2014,9 @@ namespace SLSFW::SlsMenu
 			SKSEMenuFramework::AddSectionItem(g_pages[p].title, kPageFns[p]);
 		}
 		static auto* event = SKSEMenuFramework::AddEvent(OnMenuEvent, 0.0f);
+		static auto* input = SKSEMenuFramework::AddInputEvent(OnCaptureInput);  // key binding; the page also polls the keyboard
 		(void)event;
+		(void)input;
 		logger::info("menu: {} pages, {} options", g_pages.size(), options);
 	}
 
@@ -1383,6 +2035,7 @@ namespace SLSFW::SlsMenu
 		}
 		if (!visible && g_visible) {
 			g_open = false;  // a close event SMF never sent must not keep the menu "open"
+			MenuClosed();    // nor the search field's hold on the keyboard, nor a key capture
 		}
 		g_visible = visible;
 		if (visible) {
@@ -1393,6 +2046,13 @@ namespace SLSFW::SlsMenu
 			}
 			if (g_suDue.exchange(false)) {
 				ReadStorageUtil();
+			}
+			if (const auto want = g_capWantMask.exchange(0)) {  // pages a search shows
+				for (size_t p = 0; p < g_pages.size(); ++p) {
+					if (want & (1u << p)) {
+						RequestCaptureFor(static_cast<int>(p));
+					}
+				}
 			}
 			PumpCaptures(a_seconds);
 			return;

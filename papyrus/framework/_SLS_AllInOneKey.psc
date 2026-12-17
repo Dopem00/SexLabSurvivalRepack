@@ -11,18 +11,26 @@ Event OnInit()
 EndEvent
 
 Function SetKey(Int KeyCode)
-	UnregisterForKey(AioKey)
 	AioKey = KeyCode
-	If KeyCode > 0
-		RegisterForKey(KeyCode)
-	EndIf
+	RegisterKeys()
 EndFunction
 
 Function SetStatusKey(Int KeyCode)
-	UnregisterForKey(StatusKey)
 	StatusKey = KeyCode
-	If KeyCode > 0
-		RegisterForKey(KeyCode)
+	RegisterKeys()
+EndFunction
+
+; 2026-12-16 (SLS-AIOKEY-1): SetKey / SetStatusKey used to unregister their own old key, so with both on one key,
+; rebinding or unbinding one of them silenced the other. The import path also set StatusKey before SetStatusKey,
+; which left the previous status key registered. Both keys are registered afresh from the current values instead
+; (this script registers no other keys). On a shared key OnKeyDown still opens the All In One menu only.
+Function RegisterKeys()
+	UnregisterForAllKeys()
+	If AioKey > 0
+		RegisterForKey(AioKey)
+	EndIf
+	If StatusKey > 0 && StatusKey != AioKey
+		RegisterForKey(StatusKey)
 	EndIf
 EndFunction
 

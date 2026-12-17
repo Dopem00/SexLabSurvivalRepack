@@ -16,7 +16,8 @@ M = os.path.join(ROOT, 'mods')
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAGE = os.path.join(HERE, 'stage_flat')
 NAME = 'SexLab Survival Repack'
-VERSION = 'Beta 1.0.1'  # Beta 1.0 = owner's choice 2026-11-12 (after 3.2 alpha); 1.0.1 = bugfix release 2026-12-13
+VERSION = 'Beta 1.1'  # Beta 1.0 = owner's choice 2026-11-12 (after 3.2 alpha); 1.0.1 = bugfix release 2026-12-13;
+# 1.1 = several fixes (SKSE menu 0.9.5/0.9.6, All In One key) 2026-12-17
 BLOCK_SEP = 'SexLab Survival_separator'
 EXCLUDE = {
     'Amputator NG - SL Survival Patch',            # needs Amputator.esm; ships with Amputator Framework Reborn
@@ -36,7 +37,11 @@ OVERRIDE = {'SLS Begging Conditions.esp': os.path.join(ROOT, r'work\SLS_begging\
             'SL Survival - Textures.bsa': os.path.join(M, 'SexLab Survival Repack', 'SL Survival - Textures.bsa.mohidden'),
             # SLS rewrites this list from the MCM in the live game: the release gets a frozen copy without the races of
             # local-only plugins (the live file had gained Far From the Frontier and UBE_AllRace entries)
-            r'SKSE\Plugins\StorageUtilData\SL Survival\RaceLoadSizes.json': os.path.join(HERE, 'release', 'RaceLoadSizes.json')}
+            r'SKSE\Plugins\StorageUtilData\SL Survival\RaceLoadSizes.json': os.path.join(HERE, 'release', 'RaceLoadSizes.json'),
+            # Beta 1.1 keeps the Beta 1.0.1 plugin (sha256 f8de1c7e): the USSEP forward written into the installed
+            # SL Survival.esp on 2026-12-17 (work\ussep_forward\tools\patch_sls.py) is untested and not part of 1.1.
+            # Drop this line when a release is meant to ship that change.
+            'SL Survival.esp': os.path.join(HERE, 'release', 'SL Survival.esp')}
 
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 from pex_scrub import scrub  # noqa: E402
