@@ -1,5 +1,46 @@
 # SexLab Survival Repack — source
 
+## 1.7.104 port
+
+An **unofficial** build of **SL Survival framework DLL (SLSurvivalFramework.dll)** by **RustyOldSword** for Skyrim **1.7.99 / 1.7.104** ([Dwemer Mods 5022](https://dwemermods.com/mods/5022), source [rustyoldsword/SexLabSurvivalRepack](https://github.com/rustyoldsword/SexLabSurvivalRepack)).
+All credit for the mod goes to its author; this fork only changes what is needed to build and load it on 1.7.x.
+
+- **Unofficial.** Not made or supported by the original author. Please report problems with this build to the fork's
+  issues, not to the original author.
+- **Requires the original mod.** Install the original first, then put this DLL over it. Nothing else of the original
+  is changed or shipped here.
+- Tested on Skyrim 1.7.104 only (SKSE 2.3.1 and Address Library format 5).
+
+Why: the original DLL is built on a CommonLibSSE-NG that cannot read Address Library format 5 (`versionlib-1-7-*.bin`,
+1.7.99+), and it lacks the `AddressLibraryV5` flag that SKSE 2.3.x checks, so SKSE does not load it on 1.7.x.
+
+Branch `port-1.7.104` = upstream `5e92931` (Beta 1.1, framework 0.9.6) plus these commits:
+
+- New `framework/CMakeLists.txt` + `framework/vcpkg.json`: a CMake build of `SLSurvivalFramework.dll` on CommonLibVR
+  12.1 next to the unchanged xmake build. SE + AE, static CRT, PDB.
+- `framework/src/main.cpp`: `SKSE::Init(a_skse, { .log = false })`, the 12.1 form of the same call.
+- No other code change. Only the framework DLL is ported; plugins, scripts and assets stay the original's.
+
+Release tag `v0.9.6-1.7.104`. The DLL from this branch is distributed under GPL-3.0-or-later because it links CommonLibVR
+(GPL-3.0-or-later); the original licence and credits stay as they are (see `NOTICE.txt` in the release).
+
+### Building the 1.7.104 port
+
+Visual Studio 2022 (MSVC 19.44), CMake 3.24+, Ninja, vcpkg in manifest mode, and a checkout of alandtse/CommonLibVR `ng` 12.1.0 (commit `8ffc2b74af015f837de53cc02b0cb470a15678e4`).
+Put [SKSE-Menu-Framework-3-API](https://github.com/QTR-Modding/SKSE-Menu-Framework-3-API) (`1dcb701`) in
+`framework/lib/SKSE-Menu-Framework-3-API`, as for the xmake build.
+
+```
+cmake -S framework -B build -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+  -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows-static ^
+  -DCOMMONLIB_PATH=<CommonLibVR checkout>
+cmake --build build --target SLSurvivalFramework
+```
+
+Dependencies come from vcpkg builtin-baseline `3af1d1e60af2b2abf55760538cd607829029b07a`.
+
+---
+
 Source code of the **SexLab Survival Repack** (SL Survival 0.716 based, adult 18+ mod for Skyrim Special Edition /
 Anniversary Edition). The playable repack — plugins, compiled scripts, the SKSE DLL, textures and voice files — is
 distributed as a release archive; this repository holds only the source and the tools used to build it.
