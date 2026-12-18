@@ -1,0 +1,14 @@
+{
+  "name": "slsurvivalframework",
+  "version": "0.9.6",
+  "builtin-baseline": "3af1d1e60af2b2abf55760538cd607829029b07a",
+  "dependencies": [
+    "directxmath",
+    "directxtk",
+    "fmt",
+    "rapidcsv",
+    "spdlog",
+    "xbyak",
+    "nlohmann-json"
+  ]
+}
