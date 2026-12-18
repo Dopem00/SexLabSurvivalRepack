@@ -141,7 +141,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	logger::info("{} {} is loading", plugin->GetName(), plugin->GetVersion().string());
 
 	// own logger: keep CommonLib from re-initialising (and truncating) it
-	SKSE::Init(a_skse, false);
+	SKSE::Init(a_skse, { .log = false });  // CommonLib 12.1: InitInfo form of the same call
 
 	if (!SKSE::GetMessagingInterface()->RegisterListener(OnMessage)) {
 		SKSE::stl::report_and_fail("Unable to register the SKSE message listener.");
